@@ -7,12 +7,12 @@ This module provides functionality to analyze URLs for phishing indicators.
 import re
 import ipaddress
 from urllib.parse import urlparse
-from typing import Dict, List, Any
+from typing import Dict, List, Any, Optional
 import tldextract
 
 
 class PhishingDetector:
-    """Detects phishing attempts in URLs using multiple heuristics."""
+    """Detects phishing attempts in URLs using multiple heuristics and ML."""
 
     # Suspicious keywords commonly found in phishing URLs
     SUSPICIOUS_KEYWORDS = [
@@ -36,9 +36,29 @@ class PhishingDetector:
         'twitter.com', 'linkedin.com', 'github.com', 'stackoverflow.com'
     ]
 
-    def __init__(self):
-        """Initialize the phishing detector."""
+    def __init__(self, use_ml: bool = True, ml_model_path: str = 'phishing_model.joblib'):
+        """
+        Initialize the phishing detector.
+
+        Args:
+            use_ml: Whether to use ML predictions (default: True)
+            ml_model_path: Path to the trained ML model
+        """
         self.risk_threshold = 50  # Risk score threshold (0-100)
+        self.use_ml = use_ml
+        self.ml_model = None
+
+        # Try to load ML model if requested
+        if use_ml:
+            try:
+                from ml_model import PhishingMLModel
+                self.ml_model = PhishingMLModel(model_path=ml_model_path)
+                if not self.ml_model.is_trained:
+                    print("Warning: ML model not trained. Using heuristic-only detection.")
+                    self.ml_model = None
+            except Exception as e:
+                print(f"Warning: Could not load ML model: {e}. Using heuristic-only detection.")
+                self.ml_model = None
 
     def analyze_url(self, url: str) -> Dict[str, Any]:
         """
@@ -149,12 +169,27 @@ class PhishingDetector:
             # Determine risk level
             risk_level = self._calculate_risk_level(risk_score)
 
-            # Determine if likely phishing
-            is_phishing = risk_score >= self.risk_threshold
+            # Determine if likely phishing (heuristic-based)
+            is_phishing_heuristic = risk_score >= self.risk_threshold
 
-            return {
+            # Get ML prediction if available
+            ml_result = {}
+            final_is_phishing = is_phishing_heuristic
+
+            if self.ml_model is not None:
+                ml_result = self.ml_model.predict(url)
+
+                # Combine heuristic and ML predictions
+                # Use ML prediction if confidence is high, otherwise use heuristic
+                if 'ml_is_phishing' in ml_result and ml_result.get('ml_confidence', 0) > 0.7:
+                    final_is_phishing = ml_result['ml_is_phishing']
+                else:
+                    # Use weighted combination
+                    final_is_phishing = is_phishing_heuristic or ml_result.get('ml_is_phishing', False)
+
+            result = {
                 'url': url,
-                'is_phishing': is_phishing,
+                'is_phishing': final_is_phishing,
                 'risk_score': risk_score,
                 'risk_level': risk_level,
                 'indicators': indicators,
@@ -169,6 +204,18 @@ class PhishingDetector:
                     'query': parsed.query
                 }
             }
+
+            # Add ML predictions to result if available
+            if ml_result and 'error' not in ml_result:
+                result['ml_prediction'] = ml_result.get('ml_prediction')
+                result['ml_confidence'] = ml_result.get('ml_confidence')
+                result['ml_phishing_probability'] = ml_result.get('ml_phishing_probability')
+                result['ml_legitimate_probability'] = ml_result.get('ml_legitimate_probability')
+                result['detection_method'] = 'hybrid'  # Both heuristic and ML
+            else:
+                result['detection_method'] = 'heuristic'  # Only heuristic
+
+            return result
 
         except Exception as e:
             return {
